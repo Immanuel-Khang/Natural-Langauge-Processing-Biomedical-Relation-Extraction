@@ -1,0 +1,8 @@
+Class,Precision,Recall,F1-score,Support
+None (Negative),0.9366,0.9162,0.9263,"10,943"
+CPR:3 (Agonist),0.7247,0.7455,0.735,664
+CPR:4 (Antagonist),0.7456,0.8406,0.7902,"1,656"
+CPR:5 (Inhibitor),0.6682,0.7705,0.7157,183
+CPR:6 (Activator),0.8215,0.8356,0.8285,292
+CPR:9 (Substrate),0.6543,0.6289,0.6413,644
+Weighted Avg,0.8864,0.8833,0.8844,"14,382"

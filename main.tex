@@ -1,0 +1,816 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage{fontspec}
+
+\usepackage{polyglossia}
+
+\setdefaultlanguage{vietnamese}
+
+\setmainfont{Times New Roman}
+
+\usepackage[a4paper,margin=2.5cm]{geometry}
+
+\usepackage{graphicx}
+
+\usepackage{amsmath}
+
+\usepackage{xltabular}
+
+\usepackage{booktabs}
+
+\usepackage{array}
+
+\usepackage{enumitem}
+
+\usepackage{caption}
+
+\usepackage{hyperref}
+
+\usepackage{listings}
+
+\setlength{\parskip}{0.35em}
+
+\setlength{\parindent}{1.2em}
+
+\setlist[itemize]{leftmargin=2em,itemsep=0.2em,topsep=0.2em}
+
+\setlist[enumerate]{leftmargin=2em,itemsep=0.2em,topsep=0.2em}
+
+\captionsetup{font=small,labelfont=bf}
+
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue}
+
+\begin{document}
+
+\setcounter{section}{-1}
+
+\begin{center}{\LARGE\bfseries Báo cáo: DuSSM – Kiến trúc dual-stream CNN + Mamba cho trích xuất quan hệ y sinh\par}\end{center}
+
+\begin{quote}\small Nguồn: Jia Y., Yuan Z., Zhu L., Han B., Ren L., Xiang Z-l. (2026). "A parallel dual-stream state-space module for reliable and efficient biomedical relation extraction". PLOS Computational Biology 22(7): e1014480. Báo cáo này bám sát cách lập luận và diễn giải của các tác giả; phần nhận xét của người viết báo cáo được tách riêng ở mục 6, và phần thực nghiệm tái lập ở mục 7.\end{quote}
+
+\tableofcontents
+
+\newpage
+
+\section{Tóm tắt nhanh}
+
+Bài báo đề xuất DuSSM (Dual-Stream State-Space Model), một module suy luận phía sau bộ mã hoá PubMedBERT, gồm hai nhánh song song: (1) nhánh explicit dùng 1D-CNN để bắt các "trigger" hình thái học cục bộ (ví dụ "inhibition", "concomitant"); (2) nhánh implicit dùng Mamba (selective state-space model) để theo dõi logic ngữ nghĩa phụ thuộc xa. Hai nhánh được ghép bằng concatenation, huấn luyện với focal loss. Kết quả chính: Macro F1 82,27\% trên DDI-2013, weighted F1  87,64\% trên ChemProt, F1 83,55\% trên GAD.
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Mục & Nội dung \\
+\midrule
+Bài toán & Trích xuất quan hệ thuốc–thuốc (DDI) và các quan hệ y sinh khác từ văn bản \\
+Ý tưởng chính & Tách (disentangle) tín hiệu cục bộ khỏi logic tầm xa bằng kiến trúc song song \\
+Nhánh explicit & 1D-CNN – "bộ nhận diện mẫu cục bộ" \\
+Nhánh implicit & Mamba SSM – "bộ suy luận logic / bộ tích hợp ngữ nghĩa toàn cục" \\
+Điểm mạnh nêu trong bài & Precision cao trên lớp không-tương-tác, độ phức tạp tuyến tính O(N) của module suy luận \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+\section{Vấn đề cốt lõi của Monolithic Transformer}
+
+\subsection{"Tính đối ngẫu ngôn ngữ" (linguistic duality) của văn bản y khoa}
+
+Tác giả xuất phát từ một nghịch lý: quan hệ thuốc–thuốc được báo hiệu bởi các dấu hiệu cục bộ, nhưng lại bị chi phối bởi logic ngữ nghĩa tầm xa. Bài báo minh hoạ bằng hai ví dụ ở Hình 1:
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Loại tín hiệu & Ví dụ trong bài (Fig 1) & Đặc điểm \\
+\midrule
+Explicit (cục bộ) & "Erythromycin inhibits the metabolism of Theophylline" & Từ khoá "inhibits" là một local trigger tần suất cao, chỉ cần nhìn quanh vài token là nhận ra \\
+Implicit (tầm xa) & "Caution should be exercised if Drug A is co-administered" & Ý "cảnh báo có điều kiện" trải qua nhiều mệnh đề; "Caution" và "co-administered" cách xa nhau nhưng liên kết bằng long-range logic \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+Một hệ thống đáng tin cậy phải xử lý được cả hai cùng lúc.
+
+\subsection{Vì sao kiến trúc đơn khối (monolithic) gặp khó}
+
+Theo tác giả, các mô hình dựa trên Transformer (BioBERT, MEAT-BioBERT, v.v.) xử lý toàn bộ thông tin bằng self-attention toàn cục, và gặp các vấn đề sau:
+
+\begin{itemize}
+
+\item Feature entanglement (đặc trưng bị trộn lẫn). Cú pháp cục bộ và trạng thái ngữ nghĩa toàn cục bị xử lý trong cùng một không gian attention. Hệ quả là noise propagation: các mô tả lâm sàng cục bộ có thể làm nhiễu chuỗi logic ở xa.
+
+\item Attention dispersion. Do trọng số attention bị phân tán, Transformer có thể bỏ sót các trigger cú pháp cục bộ. Ngược lại, CNN lại thiếu ngữ cảnh toàn cục cần cho suy luận logic. Đây là sự đánh đổi cố hữu của các kiến trúc đơn lẻ.
+
+\item Độ phức tạp bậc hai O(N²) của self-attention tạo trần khả năng mở rộng, kém hiệu quả khi xử lý khối lượng lớn hồ sơ bệnh án điện tử (EHR) dài.
+
+\item LLM sinh văn bản có khả năng zero-shot mạnh nhưng mang tính xác suất, có thể hiểu sai phủ định hoặc ngữ cảnh giả định, không tất định, nên có thể gây nhiều false positive và dẫn đến tình trạng alert fatigue (bác sĩ bị quá tải bởi các cảnh báo giả).
+
+\end{itemize}
+
+\subsection{Vì sao không chỉ đơn giản xếp chồng CNN và Mamba (hybrid tuần tự)?}
+
+Tác giả lập luận rằng các mô hình hybrid tuần tự cũng bị nhiễu đặc trưng (feature interference):
+
+\begin{itemize}
+
+\item CNN → Mamba: tín hiệu cục bộ sắc nét, tần số cao của CNN sẽ bị làm mượt hoặc pha loãng  bởi cơ chế state-space transition của SSM (State Space Model).
+
+\item Mamba → CNN: logic ngữ nghĩa toàn cục bị phân mảnh bởi các phép pooling cục bộ.
+
+\end{itemize}
+
+Chính lập luận này dẫn tới thiết kế song song của DuSSM.
+
+\section{Động lực ra đời và kiến trúc DuSSM}
+
+\subsection{Ý tưởng cốt lõi}
+
+Tín hiệu tường minh (tần số cao) là những từ khóa trực tiếp thể hiện tương tác như inhibit, increase, decrease, giúp mô hình nhanh chóng nhận diện dấu hiệu tương tác. Ngược lại, tín hiệu ngầm (tần số thấp) là những mối quan hệ cần kết nối nhiều thông tin trong câu mới hiểu được. Ví dụ, trong câu “It is reasonable to employ appropriate clinical monitoring when potent cytochrome P450 enzyme inducers, such as phenobarbital or rifampin, are co-administered with montelukast”, mô hình cần nhận ra phenobarbital là chất cảm ứng enzyme CYP450 và kết nối thông tin này với việc sử dụng đồng thời montelukast để hiểu tại sao cần theo dõi lâm sàng.
+
+Vì cả hai loại tín hiệu cùng tồn tại trong biểu diễn của PubMedBERT, DuSSM giả định rằng cần tách chúng thành hai không gian đặc trưng trực giao trong H, nhằm hạn chế sự chồng lấn giữa hai nhánh: CNN học cách nhận diện các trigger ngôn ngữ cục bộ, còn Mamba học cách kết nối những mối quan hệ ngữ nghĩa trải dài trong câu:
+
+\begin{equation}\tag{\text{Công thức 1}}
+H = \Phi_{\mathrm{exp}}(H) \oplus \Phi_{\mathrm{imp}}(H)
+\end{equation}
+
+Trong đó $\Phi_{\mathrm{exp}}$ là bộ nhận diện mẫu cục bộ, $\Phi_{\mathrm{imp}}$ là bộ tích hợp ngữ nghĩa toàn cục.
+
+\subsection{Pipeline bốn giai đoạn}
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Giai đoạn & Nội dung \\
+\midrule
+1. Contextual encoding & PubMedBERT mã hoá token (đóng băng 6 lớp dưới, fine-tune 6 lớp trên) \\
+2. Dual-stream feature separation & Chiếu embedding (Linear + GELU, $d_{\mathrm{proj}}=256$) rồi đưa vào hai nhánh độc lập \\
+3. Entity-aware fusion & Ghép đặc trưng hai nhánh tại toạ độ của hai thực thể e1, e2 \\
+4. Imbalance-aware optimization & Focal loss ($\gamma=2{,}0$) để xử lý mất cân bằng lớp \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+Phép chiếu:
+\begin{equation}\tag{\text{Công thức 2}}
+H_{\mathrm{proj}} = \operatorname{GELU}\!\left(W_p H_{\mathrm{enc}} + b_p\right)
+\end{equation}
+Cả hai nhánh nhận cùng một $H_{\mathrm{proj}}$ và xử lý độc lập.
+
+\subsection{Hình minh hoạ luồng hoạt động của hai nhánh}
+
+(Sơ đồ bên dưới tóm tắt Hình 2 của bài báo: ví dụ câu đầu vào đi qua encoder, chiếu tuyến tính, rồi tách thành hai nhánh song song.)
+
+\begin{center}
+
+\includegraphics[width=0.96\linewidth,height=0.68\textheight,keepaspectratio]{figures/figure_1.png}
+
+\end{center}
+
+kiến trúc DuSSM · 2 nhánh song song, 1 bước nối
+
+Cả hai nhánh nhận cùng một $H_{\mathrm{proj}}$ và xử lý độc lập; chỉ đến bước concatenation đặc trưng của chúng mới được ghép lại.
+
+\subsection{Nhánh Explicit – 1D-CNN: "bộ nhận diện mẫu cục bộ"}
+
+Nhiệm vụ (theo tác giả): bắt các "đỉnh từ vựng" (lexical spikes) với độ nhạy cao – tức là các trigger hình thái/cú pháp tần số cao như "inhibition", "increased", "concomitant".
+
+Cơ chế: từ góc nhìn xử lý tín hiệu, phép tích chập cục bộ hoạt động như một bộ lọc thông cao (high-pass filter), cô lập các tín hiệu hình thái thưa và năng lượng cao. Với cửa sổ kernel K, đáp ứng tại vị trí t là:
+
+\begin{equation}\tag{\text{Công thức 3}}
+h_{\mathrm{cnn}}(t) = \operatorname{GELU}\!\left(
+  \sum_{k=1}^{K} W_{\mathrm{cnn}}(k)\,H_{\mathrm{proj}}\!\left(t+k-\left\lfloor\frac{K}{2}\right\rfloor\right)
+\right)
+\end{equation}
+
+Với $K=3$ như cấu hình triển khai, $\left\lfloor K/2\right\rfloor=1$ nên tổng khai triển thành ba số hạng ($H_{\mathrm{proj}}(t)$ là biểu diễn của token $x_t$):
+
+\begin{equation*}
+h_{\mathrm{cnn}}(t) = \operatorname{GELU}\!\left(
+  W_{\mathrm{cnn}}(1)x_{t-1} + W_{\mathrm{cnn}}(2)x_t + W_{\mathrm{cnn}}(3)x_{t+1}
+\right)
+\end{equation*}
+
+Nghĩa là tại mỗi vị trí t, CNN nhìn token đứng trước, chính token đó và token đứng sau, mỗi vị trí có một trọng số riêng (W1, W2, W3); cùng một bộ trọng số này trượt dọc toàn câu.
+
+Tác giả nhấn mạnh cơ chế CNN giúp làm nổi bật những cụm từ thể hiện trực tiếp tương tác giữa hai thuốc, chẳng hạn như "increase", "inhibit" hay "bind", đồng thời giảm sự chú ý đến những thông tin ngữ cảnh ít liên quan đến việc xác định tương tác.
+
+Hành vi quan sát được (Fig 6, Fig 10): các activation của nhánh CNN là những đỉnh nhọn, cô lập đúng tại các trigger (như "inhibits", "metabolism", "inhibition", "increased"), và gần như "ngủ yên" ở các từ không liên quan.
+
+\begin{center}
+
+\includegraphics[width=0.96\linewidth,height=0.68\textheight,keepaspectratio]{figures/figure_2.png}
+
+\end{center}
+
+Fig 6 (nguyên bản trong paper): nhánh Explicit (CNN) ở trên cho các đỉnh nhọn tại “inhibits”, “metabolism”, “toxicity”; nhánh Implicit (Mamba) ở dưới là đường cong liên tục.
+
+\subsection{Nhánh Implicit – Mamba: "bộ suy luận logic tầm xa"}
+
+Nhiệm vụ (theo tác giả): mô hình hoá ngữ nghĩa toàn cục, duy trì một trạng thái nhớ liên tục tiến hoá dọc theo câu, nhờ đó bắt được các phụ thuộc nhân quả, phụ thuộc tầm xa.
+
+\subsubsection{Cơ chế: trạng thái ẩn và tính chọn lọc}
+
+Mamba ánh xạ token đầu vào $x_t \in H_{\mathrm{proj}}$ sang trạng thái ẩn $h_t$ theo động lực học đã rời rạc hoá:
+
+\begin{equation}\tag{\text{Công thức 4}}
+\begin{aligned}
+h_t &= \bar{A}h_{t-1} + \bar{B}_t x_t, \\
+y_t &= C_t h_t, \qquad \bar{A} = \exp(\Delta_t A)
+\end{aligned}
+\end{equation}
+
+Tính chọn lọc (selectivity) đến từ việc các tham số phụ thuộc dữ liệu đầu vào:
+
+\begin{equation}\tag{\text{Công thức 5}}
+\begin{aligned}
+B_t &= \operatorname{Linear}_B(x_t), \\
+C_t &= \operatorname{Linear}_C(x_t), \\
+\Delta_t &= \operatorname{Softplus}\!\left(\operatorname{Linear}_{\Delta}(x_t)\right)
+\end{aligned}
+\end{equation}
+
+Cấu hình: $d_{\mathrm{state}}=16$, $d_{\mathrm{conv}}=4$, expansion factor = 2. Độ phức tạp tuyến tính O(N).
+
+\subsubsection{$\Delta_t$ – "cổng nhớ động"}
+
+Tác giả diễn giải $\Delta_t$ như "khoảng thời gian" hay "băng thông thông tin" dành cho token hiện tại:
+
+\begin{itemize}
+
+\item $\Delta_t$ nhỏ → cổng thu hẹp, hạn chế thông tin mới, giữ nguyên trạng thái lịch sử (tức là bỏ qua hoặc giảm tầm quan trọng của token hiện tại).
+
+\item $\Delta_t$ lớn → cổng mở rộng, cập nhật nhanh trạng thái bằng thông tin ngữ cảnh mới.
+
+\end{itemize}
+
+\subsubsection{Hai hành vi do mô hình tự học (Fig 5)}
+
+\textbf{1.} Semantic suppression (triệt tiêu ngữ nghĩa). Với các đoạn không mang quan hệ (từ đệm, mô tả nền như "although not specifically studied in geriatric pop."), độ lớn $\Delta_t$ co lại rõ rệt (giảm 62\% so với trung bình toàn cục), đưa mô hình vào chế độ "bảo toàn" và bỏ qua các token ít liên quan.
+
+\begin{center}
+
+\includegraphics[width=0.96\linewidth,height=0.68\textheight,keepaspectratio]{figures/figure_3.png}
+
+\end{center}
+
+Fig 5 (nguyên bản trong paper): đường/vùng xanh là $\Delta_t$ của nhánh Mamba, các cột đỏ là tín hiệu trigger $h_{\mathrm{cnn}}$ của nhánh CNN. Ở đoạn "although not specifically studied in geriatric pop." $\Delta_t$ rất thấp (semantic suppression); ở @DRUG-A, @DRUG-B, "increased", "toxicity", "inhibition" $\Delta_t$ tăng cao (logic capture).
+
+\textbf{2.} Logic capture (bắt logic). Khi gặp "neo" quan hệ như thực thể @DRUG-A, @DRUG-B hay các động từ/danh từ như "increased", "toxicity", "inhibition", $\Delta_t$ tăng để trạng thái ẩn ghi lại chuyển đổi logic một cách chính xác.
+
+Trong Fig 6, trạng thái ẩn của Mamba cho thấy một quá trình tiến hoá liên tục: duy trì activation cao từ thực thể nguồn (@DRUG-A), qua các mệnh đề xen giữa, tích hợp bước chuyển nghĩa tại động từ trigger, rồi tích luỹ dần đến thực thể đích (@DRUG-B).
+
+\begin{center}
+
+\includegraphics[width=0.96\linewidth,height=0.68\textheight,keepaspectratio]{figures/figure_4.png}
+
+\end{center}
+
+cách hai nhánh đọc câu mẫu · minh hoạ định tính theo Fig 6
+
+Cùng một câu mẫu (Fig 6): CNN cho các đỉnh cô lập tại từ trigger, còn trạng thái ẩn của Mamba tiến hoá liên tục từ thực thể nguồn đến thực thể đích.
+
+\subsection{Tổng hợp sự phân biệt giữa hai nhánh}
+
+\subsubsection{Ví dụ minh hoạ: hai nhánh đọc cùng một câu theo cách khác nhau}
+
+Câu ví dụ (nhãn DDI-advise, tức là câu khuyên nên làm gì khi dùng chung hai thuốc):
+
+It is reasonable to employ appropriate clinical monitoring when potent cytochrome P450 enzyme inducers, such as [E1] phenobarbital [/E1] or rifampin, are co-administered with [E2] montelukast [/E2].
+
+Câu này có hai điểm đáng chú ý. Thứ nhất, lời khuyên ("nên theo dõi lâm sàng") nằm ở đầu câu, còn cặp thuốc nằm ở cuối, cách nhau hơn chục từ, và chỉ được nối với nhau bằng từ "when". Thứ hai, câu không có từ nào nói thẳng thuốc này làm tăng hay giảm tác dụng của thuốc kia.
+
+Nhánh CNN nhìn thấy gì. CNN chỉ nhìn ba từ liền nhau mỗi lần, nên nó sẽ "bật" ở các cụm có từ khoá rõ như "monitoring", "inducers" và "co-administered". Vấn đề là mỗi cụm lại kéo về một hướng khác nhau: "enzyme inducers" nghe giống câu mô tả cơ chế (mechanism), còn "co-administered" chỉ nói chung chung là hai thuốc được dùng cùng nhau. CNN biết từ khoá nằm ở đâu, nhưng không biết cụm nào mới quyết định nhãn của cả câu, vì "monitoring" ở đầu câu quá xa để nó nối được với cặp thuốc ở cuối.
+
+Nhánh Mamba đọc từ trái sang phải và nhớ dần.
+
+\begin{itemize}
+
+\item Đọc "It is reasonable to employ appropriate clinical monitoring": chưa có thuốc nào, nhưng mô hình ghi nhớ rằng câu này đang đưa ra một lời khuyên theo dõi.
+
+\item Đọc "when": nhận ra lời khuyên đó có điều kiện, và điều kiện sắp được nêu ở mệnh đề sau.
+
+\item Đọc "potent cytochrome P450 enzyme inducers, such as phenobarbital or rifampin": ghi thêm rằng thuốc thứ nhất (E1) là chất cảm ứng enzym. Rifampin cũng là một thuốc trong câu nhưng không được gán nhãn, chỉ là chi tiết gây nhiễu.
+
+\item Đọc "are co-administered with montelukast": khi tới thuốc thứ hai (E2), mô hình vẫn còn nhớ lời khuyên có điều kiện ở đầu câu, nên nghiêng về nhãn Advise thay vì Mechanism.
+
+\end{itemize}
+
+Vì sao hai nhánh bổ sung cho nhau. CNN cho biết các từ khoá nằm ở đâu ("where"), còn Mamba cho biết các từ khoá đó liên quan với nhau và với cặp thuốc như thế nào ("how"). Thiếu Mamba thì khó nối được lời khuyên ở đầu câu với cặp thuốc ở cuối. Thiếu CNN thì Mamba vẫn đọc và ghi nhớ được các từ như "inducers" hay "co-administered", nhưng chúng bị pha loãng nên tín hiệu mờ hơn so với khi có một nhánh riêng chuyên bắt từ khoá. Paper gọi hiện tượng này là semantic dilution (pha loãng ngữ nghĩa). Khi từ khoá bị làm mờ, các câu có tín hiệu gần giống nhau dễ bị lẫn với nhau hơn (ví dụ effect bị nhầm thành mechanism), nên precision có thể giảm.
+
+\subsubsection{Bảng so sánh vai trò hai nhánh}
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+ & Nhánh Explicit (CNN) & Nhánh Implicit (Mamba) \\
+\midrule
+Vai trò & Bộ nhận diện mẫu cục bộ, high-pass filter & Bộ tích hợp ngữ nghĩa toàn cục, "bộ nhớ" logic \\
+Tín hiệu mục tiêu & Trigger hình thái tần số cao ("inhibits", "increased") & Logic nhân quả, điều kiện, phụ thuộc đa mệnh đề \\
+Hình dạng activation & Đỉnh nhọn, cô lập (Fig 6, Fig 10) & Đường cong mượt, liên tục (Fig 6, Fig 10) \\
+Trả lời câu hỏi & "Ở đâu" (where) – vị trí các trigger & "Như thế nào" (how) – quan hệ tiến hoá giữa thực thể \\
+Đóng góp theo ablation & Giữ Precision, hạn chế cảnh báo giả & Mở rộng ranh giới phát hiện, tăng Recall \\
+Độ phức tạp & Cục bộ, nhẹ & O(N) tuyến tính \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+\subsection{Hợp nhất đặc trưng và tối ưu}
+
+Hai đầu ra được nối (concatenate) theo chiều kênh:
+\begin{equation}\tag{\text{Công thức 6}}
+H_{\mathrm{fused}} = [X_{\mathrm{cnn}} \Vert X_{\mathrm{mamba}}]
+\end{equation}
+Vector phân loại cuối kết hợp biểu diễn toàn cục [CLS] với đặc trưng đã tách tại hai thực thể:
+
+\begin{equation}\tag{\text{Công thức 7}}
+\begin{aligned}
+v_{\mathrm{final}} &= [H_{\mathrm{enc},[\mathrm{CLS}]} \Vert H_{\mathrm{fused}}(p_{e1}) \Vert H_{\mathrm{fused}}(p_{e2})], \\
+P &= \operatorname{Softmax}(W_{\mathrm{cls}}v_{\mathrm{final}} + b_{\mathrm{cls}})
+\end{aligned}
+\end{equation}
+
+Tác giả cố ý chọn concatenation đơn giản vì: (i) giữ tính trực giao của hai không gian đặc trưng, tránh để đặc trưng bị trộn lẫn trở lại như các cơ chế trộn/chiếu động; (ii) không thêm tham số; (iii) giữ hiệu quả O(N). Thử nghiệm sơ bộ với gated fusion chỉ thay đổi F1 trong khoảng ±0,2\% nhưng tăng độ trễ.
+
+Focal loss:
+\begin{equation*}
+\mathcal{L}_{\mathrm{focal}} = -\alpha_t(1-p_t)^\gamma\log(p_t), \qquad
+\gamma=2{,}0, \qquad
+\boldsymbol{\alpha}=[1{,}0;\,2{,}5;\,2{,}5;\,2{,}5;\,3{,}0]
+\end{equation*}
+với trọng số lớp ví dụ $\boldsymbol{\alpha}$ cho DDI, nhằm tập trung vào các mẫu dương khó phân loại.
+
+\subsection{Cần lưu ý về độ phức tạp}
+
+Tác giả thừa nhận rõ: bộ mã hoá PubMedBERT vẫn là O(N²) và giới hạn 512 token. Nhưng vì câu DDI ngắn (trung bình khoảng 42 token, cắt tối đa 300 token), chi phí bậc hai của encoder là không đáng kể trong thực tế; điểm đóng góp là module suy luận phía sau có độ phức tạp tuyến tính O(N), thay cho các cơ chế cross-attention nặng.
+
+\section{Ablation study – minh hoạ vai trò từng thành phần}
+
+\subsection{Bảng ablation (Table 6, DDI-2013)}
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Biến thể & Precision & Recall & F1 \\
+\midrule
+DuSSM đầy đủ (song song) & 82,15 & 84,43 & 82,27 \\
+Bỏ nhánh Implicit (không Mamba) & 81,30 & 77,85 & 79,54 \\
+Bỏ nhánh Explicit (không CNN) & 78,90 & 83,20 & 80,99 \\
+Bỏ focal loss (dùng CE chuẩn) & 81,50 & 80,10 & 80,79 \\
+Xếp tuần tự CNN → Mamba & 80,12 & 80,75 & 80,43 \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+\subsection{Đọc kết quả theo diễn giải của tác giả}
+
+\begin{itemize}
+
+\item Bỏ Mamba: Recall tụt mạnh từ 84,43 xuống 77,85 (giảm 6,58 điểm), Precision chỉ bị ảnh hưởng nhẹ. Kết luận: selective state space model là không thể thiếu để theo dõi quỹ đạo logic tầm xa; nếu chỉ dựa vào trigger tường minh thì sẽ bỏ sót các tương tác nằm trong câu dài, nhiều mệnh đề, thiếu từ khoá rõ ràng, dẫn đến nhiều false negative hơn.
+
+\item Bỏ CNN: Precision giảm từ 82,15 xuống 78,90 (giảm 3,25 điểm). Biến thể này cũng chính là một baseline "Mamba đơn nhánh" với F1 80,99\%. Tác giả kết luận Mamba một mình bị "pha loãng ngữ nghĩa" (semantic dilution) khi thiếu các bộ lọc tích chập tập trung vào trigger hình thái; do đó các mẫu hình thái cần được tách riêng khỏi logic toàn cục.
+
+\item Bất đối xứng chức năng: Precision chủ yếu do nhánh Explicit (high-pass filter tập trung vào trigger tin cậy cao) quyết định; Recall chủ yếu do nhánh Implicit (cầu nối cấu trúc giữa các thực thể cách xa nhau, "cứu" các false negative).
+
+\item Bỏ focal loss: Recall giảm 4,33 điểm (84,43 → 80,10), xác nhận focal loss cần thiết để chống thiên lệch lớp đa số, nhất là lớp thiểu số như DDI-int.
+
+\item Song song vs. tuần tự: biến thể tuần tự thấp hơn 1,84 điểm F1. Tác giả giải thích: tín hiệu cục bộ sắc nét từ CNN bị làm mượt bởi các chuyển trạng thái đệ quy của SSM.
+
+\end{itemize}
+
+\subsection{Thí nghiệm can thiệp nhân quả trên $\Delta_t$ (static-Δ)}
+
+Để kiểm tra $\Delta_t$ có thực sự tạo ra sự khác biệt (quan hệ nhân quả) chứ không chỉ tương quan, tác giả vô hiệu hoá phép chiếu phụ thuộc dữ liệu của $\Delta_t$: cố định $\Delta_t$ bằng một hằng số đồng nhất (trung bình toàn cục trên tập huấn luyện) cho mọi token lúc suy luận.
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Chỉ số (DDI-2013) & Trước & Sau static-Δ & Thay đổi \\
+\midrule
+Macro F1 & 82,27 & 78,85 & −3,42 \\
+F1 lớp Advise (phụ thuộc logic điều kiện tầm xa) & 87,14 & 78,54 & −8,60 \\
+F1 lớp Mechanism (chủ yếu do động từ enzym cục bộ) & 83,96 & 82,76 & −1,20 \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+Sự suy giảm bất đối xứng này được tác giả xem là bằng chứng nhân quả: cổng $\Delta_t$ động là thứ giúp mô hình nối các phụ thuộc logic xa trong khi bỏ qua nhiễu, còn lớp thiên về trigger cục bộ (Mechanism) ít phụ thuộc vào nó hơn vì đã có nhánh CNN xử lý.
+
+\section{Phân tích điểm yếu (phần Discussion \& Limitations)}
+
+\subsection{Lớp DDI-int – điểm yếu rõ nhất}
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Chỉ số DDI-int & Giá trị \\
+\midrule
+Precision & 80,65\% \\
+Recall & 52,08\% \\
+F1 & 63,29\% \\
+Số mẫu kiểm thử (support) & 96 \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+Từ ma trận nhầm lẫn (Fig 3): trong 96 mẫu DDI-int thật, chỉ 50 mẫu được nhận đúng; trong số các mẫu bị nhận sai, 39 mẫu bị phân nhầm sang DDI-effect.
+
+Giải thích của tác giả ("synergistic bottleneck"):
+
+\begin{itemize}
+
+\item Câu DDI-int thường mô tả tương tác một cách mơ hồ mà không nêu bản chất như effect hay mechanism, nên thiếu trigger cục bộ sắc nét. Điều này "vô hiệu hoá" khả năng trích đặc trưng của nhánh explicit (CNN).
+
+\item Ví dụ DDI-int: “Animal data have suggested the possibility of interaction between [E1] perindopril [/E1] and [E2] gentamicin [/E2].” Câu này chỉ chứa các cụm chung chung như “possibility of interaction” và “interaction between”. Chúng cho biết hai thuốc có khả năng tương tác, nhưng không mô tả bản chất của tương tác. Vì vậy, dù CNN nhận diện được các từ khoá liên quan đến tương tác, các local pattern này vẫn thiếu thông tin phân biệt để học đặc trưng riêng của DDI-int.
+
+\item Ví dụ đối chiếu DDI-effect: “Dopamine antagonists, such as the neuroleptics ([E1] phenothiazines [/E1], butyrophenones, thioxanthenes) or metoclopramide, may diminish the effectiveness of [E2] MIRAPEX [/E2].” Cụm “diminish the effectiveness” là tín hiệu ngữ nghĩa rõ ràng, mô tả trực tiếp tác động của một nhóm thuốc lên thuốc còn lại. Theo lập luận của paper, CNN có thể khai thác local pattern này để nhận diện DDI-effect.
+
+\item Khi đó, mô hình phải phụ thuộc nhiều hơn vào nhánh implicit (Mamba) để hiểu bản chất tương tác thông qua ngữ cảnh. Tuy nhiên, lớp DDI\_int có quá ít dữ liệu huấn luyện, khiến Mamba khó học được các mẫu ngữ nghĩa chung và phân biệt ổn định những cách diễn đạt tương tác khác nhau.
+
+\item Kết luận: Hiệu năng suy giảm khi cả hai nhánh đều thiếu tín hiệu hữu ích: nhánh explicit thiếu trigger cục bộ rõ ràng, còn nhánh implicit thiếu dữ liệu để học các mẫu ngữ nghĩa tổng quát.
+
+\end{itemize}
+
+Điểm sáng: precision 80,65\% cho thấy khi mô hình đã dự đoán DDI-int thì khá đáng tin.
+
+\subsection{Các giới hạn khác được tác giả thừa nhận}
+
+\begin{itemize}
+
+\item Nút cổ chai O(N²) của encoder: pipeline tổng thể vẫn bị giới hạn bởi PubMedBERT (O(N²), tối đa 512 token). Mamba xử lý chuỗi dài tốt hơn, nhưng PubMedBERT vẫn là nút thắt ở đầu vào.
+
+\item So sánh với LLM chưa thật sự công bằng: DuSSM (160M tham số, fine-tune cho tác vụ) so với LLM đa dụng (Med-Llama 3 8B, GPT-4o). Med-Llama 3 vẫn nhỉnh hơn về F1 (83,25 so với 82,27; p = 0,086, không có ý nghĩa thống kê) và có Recall cao hơn (86,60 so với 84,43). Hai mô hình khác nhau về quy mô và mục đích, nên chưa thể kết luận mô hình nào vượt trội một cách tổng quát.
+
+\item Phạm vi: hiện chỉ ở mức câu; chưa xử lý mức tài liệu (document-level).
+
+\end{itemize}
+
+\subsection{Hướng khắc phục tác giả đề xuất}
+
+\begin{itemize}
+
+\item Confidence-aware gating: khi xác suất đầu ra thấp trên mọi lớp quan hệ nhưng câu có thực thể y sinh, hệ thống chuyển sang trạng thái "gắn cờ để người duyệt" (human-in-the-loop) thay vì loại bỏ như false negative.
+
+\item Dùng LLM đa dụng làm bộ sinh dữ liệu tổng hợp offline để bổ sung các lớp hiếm như DDI-int.
+
+\item Bổ sung tri thức nền (đồ thị con từ UMLS, DrugBank) trực tiếp vào trạng thái ẩn của Mamba để suy luận khi thiếu tín hiệu từ vựng.
+
+\item Mở rộng sang document-level khi có các foundation model tuyến tính thay thế được bộ mã hoá bậc hai.
+
+\end{itemize}
+
+\section{Tổng hợp kết quả}
+
+\subsection{DDI-2013}
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Model & Precision & Recall & F1-score \\
+\midrule
+DuSSM & 82.15 & 84.43 & 82.27 \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+\subsection{ChemProt}
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Class & Precision & Recall & F1-score & Support \\
+\midrule
+None (Negative) & 0.9432 & 0.8943 & 0.9181 & 10,956 \\
+CPR:3 (Agonist) & 0.6740 & 0.7816 & 0.7238 & 664 \\
+CPR:4 (Antagonist) & 0.7142 & 0.8637 & 0.7819 & 1,658 \\
+CPR:5 (Inhibitor) & 0.6730 & 0.7760 & 0.7208 & 183 \\
+CPR:6 (Activator) & 0.8700 & 0.8253 & 0.8471 & 292 \\
+CPR:9 (Substrate) & 0.5831 & 0.6755 & 0.6259 & 644 \\
+Weighted Avg & 0.8834 & 0.8729 & 0.8764 & 14,397 \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+\subsection{GAD và EU-ADR (10-fold cross validation)}
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Dataset & Precision & Recall & F1-score \\
+\midrule
+GAD & 78.36 (\ensuremath{\pm} 2.4) & 89.61 (\ensuremath{\pm} 3.2) & 83.55 (\ensuremath{\pm} 1.8) \\
+EU-ADR & -- & 98.86 & 86.04 (\ensuremath{\pm} 3.1) \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+\subsection{Đối chiếu tổng quan trên các bộ dữ liệu}
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Dataset & Relation type & Main metric & DuSSM & Baseline reference \\
+\midrule
+DDI-2013 & Drug-drug (5 classes) & Macro F1 & 82.27 & MEAT-BioBERT 80.90; R-BERT 79.08 \\
+ChemProt & Chemical-protein (6 classes) & Weighted F1 & 87.64 & PubMedBERT 77.24; BioBERT 76.14 \\
+GAD & Gene-disease (2 classes) & F1 & 83.55 & BioBERT 82.36; PubMedBERT 82.30 \\
+EU-ADR & Gene-disease (2 classes) & F1 & 86.04 & PubMedBERT 83.32; BioBERT 83.30 \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+
+Trên DDI-2013, DuSSM đạt Precision 82,15\%, Recall 84,43\% và Macro-F1 82,27\%; cao hơn MEAT-BioBERT 1,37 điểm F1 và 3,53 điểm Recall. AUPRC đạt 0,766, so với 0,721 của MEAT-BioBERT. Trên ChemProt, weighted F1 đạt 87,64\%; trên GAD đạt F1 83,55\%; và trên EU-ADR đạt F1 86,04\%.
+
+Thông điệp chung của tác giả: việc tách tín hiệu cục bộ (CNN) khỏi logic tầm xa (Mamba) là một khung "hiệu quả phổ quát" cho trích xuất quan hệ y sinh chứ không phải một thủ thuật riêng cho DDI; mô hình giữ Precision cao ở lớp không-tương-tác, nhẹ (160M tham số), chạy được trên phần cứng thông thường của bệnh viện.
+
+\section{Sự lệch giữa ý tưởng của paper và cách triển khai trong code (nhận xét của người viết)}
+
+Mục này chỉ ra sự không khớp (mismatch) giữa cách cài đặt trong mã nguồn CNN\_transformer-mamba.py và ý tưởng được mô tả trong paper.
+
+\subsection{Ý tưởng của paper}
+
+Paper giải thích hiệu quả của hai nhánh dựa trên các quan sát định tính sau:
+
+\begin{itemize}
+
+\item Nhánh explicit (CNN) cho các spike tại các từ trigger như “inhibits”, “increased” (Fig 6, Fig 10).
+
+\item Nhánh implicit (Mamba) có $\Delta_t$ thay đổi theo từng token: thấp ở các đoạn không liên quan (semantic suppression) và cao ở các từ neo như “increased”, “toxicity” (logic capture, Fig 5). Hidden state của Mamba cũng được mô tả là tích luỹ dần từ thực thể nguồn đến thực thể đích (Fig 6).
+
+\end{itemize}
+
+Cả hai quan sát đều mô tả activation ở mức token. Do đó cần xem xét liệu các activation này có thực sự được bộ phân loại sử dụng hay không.
+
+\subsection{Cách trích xuất đặc trưng trong code}
+
+Trong hàm forward(), đặc trưng của hai nhánh được concatenate, sau đó chỉ được trích xuất tại hai vị trí e1\_pos và e2\_pos:
+
+\begin{lstlisting}[basicstyle=\ttfamily\small,breaklines=true]
+
+x_combined = torch.cat([x_cnn, x_mamba], dim=2)
+
+\end{lstlisting}
+
+\begin{lstlisting}[basicstyle=\ttfamily\small,breaklines=true]
+
+e1_vec = x_combined[batch_indices, e1_pos]
+
+\end{lstlisting}
+
+\begin{lstlisting}[basicstyle=\ttfamily\small,breaklines=true]
+
+e2_vec = x_combined[batch_indices, e2_pos]
+
+\end{lstlisting}
+
+\begin{lstlisting}[basicstyle=\ttfamily\small,breaklines=true]
+
+features = torch.cat((cls_token, e1_vec, e2_vec), dim=1)
+
+\end{lstlisting}
+
+e1\_pos và e2\_pos là chỉ số của token [E1] và [E2]. Activation của CNN và Mamba tại các vị trí còn lại không được sử dụng, và không có cơ chế pooling hay attention trên toàn chuỗi. Do đó, spike của CNN hoặc giá trị $\Delta_t$ cao chỉ có thể đóng góp vào kết quả phân loại khi nằm tại hoặc gần hai vị trí này. Bên cạnh đó, Mamba xử lý chuỗi theo một chiều (causal), nên tại [E2] hidden state chỉ chứa thông tin của các token đứng trước.
+
+\subsection{Ví dụ: câu lomefloxacin}
+
+Magnesium- and [E1] aluminum [/E1]-containing antacids, administered concomitantly with [E2] lomefloxacin [/E2], significantly decreased the bioavailability (48\%) of lomefloxacin.
+
+Câu này chứa từ trigger (“administered concomitantly”) và các từ biểu thị hệ quả (“decreased”, “bioavailability”). Hình 7.1 biểu diễn vị trí các từ này so với ba vị trí mà bộ phân loại sử dụng.
+
+\begin{center}
+
+\includegraphics[width=0.96\linewidth,height=0.68\textheight,keepaspectratio]{figures/figure_5.png}
+
+\end{center}
+
+Hình 7.1. Câu lomefloxacin: vị trí các từ khoá so với ba vị trí được bộ phân loại sử dụng (minh hoạ của người viết, tính theo từ).
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Thành phần & Theo paper & Tại vị trí được trích xuất \\
+\midrule
+“administered concomitantly” & CNN có thể cho spike & Cách [E2] khoảng 2–3 từ, nằm ngoài receptive field của kernel k=3 (gồm “with”, [E2], “lomefloxacin”). Spike này có thể không đóng góp vào e2\_vec. \\
+“decreased the bioavailability” & $\Delta_t$ có thể tăng; CNN có thể cho spike & Nằm sau [E2]. Mamba (causal) chưa xử lý đến vị trí này và CNN nằm ngoài receptive field, do đó cả hai có thể không đóng góp trực tiếp. \\
+Phần đầu câu & Mamba tích luỹ thông tin dần từ E1 & Tại [E1], Mamba mới xử lý “[CLS] Magnesium- and [E1]”, nên hidden state có thể chưa chứa thông tin về tương tác. \\
+Tên hai thuốc & Đặc trưng tại thực thể & Vector được lấy tại token mở [E1], [E2], tức trước tên thuốc; Mamba chưa xử lý đến tên thuốc. \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+Thông tin về hệ quả tương tác có thể đến được bộ phân loại chủ yếu qua PubMedBERT. Vector [CLS] và các vector tại [E1], [E2] đều là đầu ra của encoder hai chiều (bidirectional), nên có thể đã chứa thông tin của toàn câu, bao gồm cả “decreased the bioavailability”. CNN và Mamba chỉ biến đổi thêm trên các vector này. Do đó, với câu này, spike của CNN và $\Delta_t$ của Mamba có thể chỉ đóng góp một phần nào đó, và chưa chắc là nguyên nhân chính.
+
+Nhận xét này không phủ nhận vai trò của CNN và Mamba, vì kết quả ablation của paper cho thấy F1 giảm khi loại bỏ từng nhánh. Tuy nhiên, mức cải thiện đó có thể đến từ việc tăng số lượng tham số, chứ không hẳn từ cơ chế mà paper mô tả.
+
+\subsection{Đối chiếu theo vị trí của tín hiệu quan hệ}
+
+Ví dụ (nhãn DDI-advise):
+
+It is reasonable to employ appropriate clinical monitoring when potent cytochrome P450 enzyme inducers, such as [E1] phenobarbital [/E1] or rifampin, are co-administered with [E2] montelukast [/E2].
+
+Trong câu này, lời khuyên “clinical monitoring” và từ nối “when” đứng trước hai thực thể. Khi Mamba xử lý đến [E1] và [E2], hidden state đã tích luỹ thông tin từ các từ này, nên $\Delta_t$ tại đó có thể ảnh hưởng một phần nào đó đến vector được trích xuất. Với câu lomefloxacin, điều này khó xảy ra hơn do hệ quả nằm sau hai thực thể.
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+ & Câu phenobarbital–montelukast & Câu lomefloxacin \\
+\midrule
+Vị trí của từ quyết định nhãn & Trước hai thực thể & Sau hai thực thể \\
+Thông tin Mamba đã xử lý khi tới [E1], [E2] & Lời khuyên, “when”, “co-administered with” & Chỉ “administered concomitantly with” \\
+$\Delta_t$ tại từ khoá có thể ảnh hưởng vector được trích xuất & Có thể & Khó, vì từ khoá nằm sau \\
+Spike CNN tại từ khoá có được sử dụng & Có thể không (ngoài receptive field) & Có thể không (ngoài receptive field) \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+Như vậy, các hình minh hoạ trong paper có thể phù hợp với những câu mà tín hiệu quan hệ nằm trước thực thể, nhưng có thể không phù hợp với những câu mà tín hiệu này nằm sau thực thể.
+
+\subsection{Tổng hợp các điểm lệch giữa ý tưởng và triển khai}
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Ý tưởng trong paper & Triển khai trong code & Hệ quả có thể xảy ra \\
+\midrule
+CNN bắt spike tại trigger & Chỉ trích xuất vector tại [E1], [E2], không có pooling hay attention & Spike ở xa hai vị trí này có thể bị bỏ qua \\
+Mamba chọn lọc theo $\Delta_t$ và tích luỹ thông tin tới thực thể đích & Mamba xử lý một chiều (causal), trích xuất tại token mở của thực thể & Từ khoá sau [E2] có thể không ảnh hưởng; tại [E1] phần đã xử lý còn ngắn \\
+Hai nhánh tạo hai không gian đặc trưng trực giao (Công thức 1) & Chỉ concatenate $x_{\mathrm{cnn}}$ và $x_{\mathrm{mamba}}$, không có ràng buộc trực giao & Hai nhánh có thể vẫn học đặc trưng chồng lấn một phần nào đó \\
+Mamba là nhánh suy luận tầm xa & Nếu không cài được mamba\_ssm, code thay bằng một lớp nn.Linear và không báo lỗi & Mô hình có thể vẫn chạy dù không sử dụng Mamba thật \\
+F1 82,27 & Ngưỡng quyết định và cấu hình tốt nhất đều được chọn theo tập test & F1 có thể cao hơn so với hiệu năng thực tế \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+\section{Thực nghiệm tái lập}
+
+Mục này trình bày thực nghiệm tái lập DuSSM trên DDI-2013 (mục 7.1) và GAD (mục 7.2). Với mỗi bộ dữ liệu, kết quả của bản original và bản sửa được trình bày riêng để đối chiếu với paper. DDI là dataset chính được paper dùng để minh hoạ cách hoạt động, cơ chế của kiến trúc. 
+
+\subsection{DDI-2013}
+
+\subsubsection{Bản original (published code)}
+
+Kiến trúc chính của DuSSM được tái lập bằng mã nguồn công khai của các tác giả và bộ dữ liệu DDI-2013. Bảng 7.1 so sánh paper, mã nguồn công bố (released code) và bản tái lập.
+
+Bảng 7.1. So sánh giữa paper, mã nguồn công bố và bản tái lập trên DDI-2013.
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Khía cạnh & Paper & Mã nguồn công bố & Bản tái lập \\
+\midrule
+Projection & Công thức (2): $\operatorname{GELU}(W_p H_{\mathrm{enc}} + b_p)$, chiều 256 & Chỉ dùng nn.Linear(hidden\_size, 256); không có GELU sau projector. GELU chỉ xuất hiện bên trong khối CNN & Giống mã nguồn công bố: chỉ dùng Linear, không có GELU \\
+Entity blinding & Phần Methods: thực thể mục tiêu được thay bằng token chung như @DRUG\$ & Tiền xử lý chỉ chuẩn hoá khoảng trắng quanh entity marker; không thay tên thuốc & Giữ nguyên tên thuốc trong đầu vào, theo mã nguồn công bố \\
+Số mẫu & Table 1: 33.568 instance & Đọc các file TSV train/dev/test; data loader không thêm hay bỏ mẫu (kể cả qua blinding hay deduplication) & 22.937 + 4.855 + 5.716 = 33.508 dòng, ít hơn paper 60 mẫu. Số mẫu mỗi lớp trong test set khớp với support được công bố \\
+Thời gian huấn luyện & 22 epoch & NUM\_EPOCHS = 18; ví dụ trong README nêu 22 epoch. Hằng số trong script có hiệu lực nếu không được chỉnh sửa & Giới hạn 10 epoch do hạn chế tài nguyên trên Kaggle \\
+Số lần chạy và seed & 10 lần chạy độc lập & Định nghĩa 6 variant; Base, LowDrop và SlowLR cùng dùng seed 777 (chỉ có 4 seed khác nhau), nên không tương ứng 6 lần chạy độc lập & Chạy cả 6 configuration \\
+Metric và threshold & Macro-F1 trên 5 lớp (gồm DDI-false); cách chọn threshold không được mô tả rõ & Dò threshold trên nhãn của test set để tối đa Macro-F1 trên các lớp [1, 2, 3, 4] (Macro-4) & Giữ cách dò threshold trên test set để tính Macro-4, sau đó tính lại Macro-F1 5 lớp từ các prediction đã lưu \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+Projection. Khác biệt đáng chú ý nhất nằm ở phép projection. Paper định nghĩa biểu diễn sau projection là $\operatorname{GELU}(W_p H_{\mathrm{enc}} + b_p)$ (công thức 2), trong khi mã nguồn công bố chỉ áp dụng một lớp Linear trước khi đưa biểu diễn vào cả nhánh CNN và nhánh Mamba. Khối CNN có một GELU riêng, nhưng GELU này chỉ tác động lên đầu ra của phép tích chập trong nhánh CNN, nên không thay thế được GELU bị thiếu ở bước shared projection (đầu vào của nhánh Mamba vẫn chỉ qua Linear). Bản tái lập tuân theo mã nguồn công bố nên cũng không có GELU ở bước này.
+
+Entity blinding. Paper mô tả việc ẩn danh thực thể mục tiêu, nhưng phần tiền xử lý trong mã nguồn công bố và dữ liệu đầu vào của bản tái lập đều không thay tên thuốc bằng token chung.
+
+Quy mô thí nghiệm. Do hạn chế về tài nguyên tính toán, bản tái lập chỉ huấn luyện 10 epoch và chạy 6 configuration có sẵn, trong khi paper mô tả thời gian huấn luyện dài hơn và quy trình đánh giá gồm 10 lần chạy.
+
+Metric và threshold. Mã nguồn công bố chọn threshold bằng cách tối ưu Macro-F1 bốn lớp trên test set, trong khi paper báo cáo Macro-F1 năm lớp. Macro-F1 năm lớp được tính lại để phục vụ việc so sánh. Việc chọn threshold trên test set có thể làm kết quả cao hơn một phần nào đó so với hiệu năng thực tế.
+
+Kết quả. Bảng 7.2 trình bày Macro-F1 năm lớp (độ đo chính của paper) và Macro-F1 bốn lớp (không tính DDI-false) của sáu configuration, thu được khi chạy mã nguồn công bố trên bộ DDI-2013 gốc với thiết lập tái lập nêu ở Bảng 7.1.
+
+Bảng 7.2. Macro-F1 (\%) của sáu configuration trên tập test DDI-2013.
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Configuration & Macro-F1 5 lớp & Macro-F1 4 lớp \\
+\midrule
+V3\_Base & 79,18 & 74,63 \\
+V3\_LowDrop & 80,66 & 76,39 \\
+V3\_Seed42 & 79,47 & 74,92 \\
+V3\_SlowLR & 80,59 & 76,32 \\
+V3\_Lucky & 79,75 & 75,22 \\
+V3\_HighDrop & 80,32 & 75,95 \\
+Trung bình ± độ lệch chuẩn & 79,99 ± 0,62 & 75,57 ± 0,75 \\
+Paper & 82,27 & 78,45† \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+† Paper không báo cáo trực tiếp Macro-F1 bốn lớp. Giá trị 78,45 được tính từ F1 của bốn lớp DDI-effect, DDI-mechanism, DDI-advise và DDI-int trong Table 3 (lần lượt 79,42; 83,96; 87,14 và 63,29). Độ lệch chuẩn là độ lệch chuẩn mẫu trên sáu configuration.
+
+Thiết lập của paper. Theo paper, 82,27 là Macro-F1 trung bình (± 0,45) của 10 lần chạy độc lập với các random seed khác nhau (Table 5). Trong mã nguồn công bố, thiết lập này tương ứng với seed 777 và 42, dropout 0,3 và learning rate 2e-5 (V3\_Base và V3\_Seed42).
+
+Về độ đo chính, Macro-F1 năm lớp của sáu configuration nằm trong khoảng 79,18–80,66, trung bình 79,99. Configuration tốt nhất (V3\_LowDrop, 80,66) thấp hơn kết quả của paper (82,27) khoảng 1,6 điểm, và mức trung bình thấp hơn khoảng 2,3 điểm.
+
+Ngoài ra, threshold được chọn trên test set để tối đa Macro-F1 bốn lớp, nên các giá trị trên có thể cao hơn hiệu năng thực tế. Dù vậy, kết quả vẫn thấp hơn paper.
+
+Kết luận. Đây là bản tái lập (reproduction) trung thực nhất với mã nguồn đã công bố (published code) trong điều kiện tài nguyên hiện có.
+
+\subsubsection{Bản sửa}
+
+Ngoài bản tái lập bám sát mã nguồn công bố, mã nguồn được chỉnh sửa để khắc phục một số vấn đề về padding, biểu diễn thực thể và quy trình chọn threshold. Bảng 7.3 so sánh mã gốc (tức mã nguồn công bố) với bản sửa.
+
+Bảng 7.3. So sánh giữa mã gốc và bản sửa.
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Thành phần & Mã gốc & Bản sửa & Lý do \\
+\midrule
+Projection BERT & Linear(H, 256), không có GELU & Linear(H, 256) + GELU & Thêm phi tuyến sau phép chiếu để biểu diễn đặc trưng linh hoạt hơn, đồng thời thống nhất với projection trong paper \\
+Chuẩn hoá CNN & BatchNorm1d trên tensor [batch, channel, sequence] & Thay bằng LayerNorm trên từng vị trí token & BatchNorm tính thống kê qua cả chiều thời gian nên các vị trí padding có thể làm đổi thống kê dùng cho token thật; LayerNorm chuẩn hoá từng token độc lập \\
+Mask cho CNN và Mamba & Mask chỉ được truyền vào BERT; đầu ra BERT đi nguyên vẹn qua CNN và Mamba & Đặc trưng sau projection được nhân với mask trước hai nhánh; đầu ra CNN và Mamba cũng được mask trước khi ghép & Ngăn các trạng thái ở vị trí padding tham gia vào biểu diễn lấy tại E1/E2; với CNN, kết hợp mask và LayerNorm để giảm ảnh hưởng của padding \\
+Embedding của bốn marker & Bốn marker được thêm vào tokenizer và ma trận embedding được resize, nhưng hàm đóng băng BERT đóng băng cả embedding của marker & Thêm MarkerEmbeddingAdapter: mỗi marker có một vector delta học được; embedding gốc và các từ vựng khác vẫn đóng băng & Cho phép mô hình học ý nghĩa của [E1], [/E1], [E2], [/E2] mà không mở gradient cho toàn bộ từ vựng; delta khởi tạo bằng 0 nên ban đầu đầu ra giống embedding gốc \\
+Che bề mặt thực thể & Không che tên thuốc; chỉ đánh dấu ranh giới bằng marker & Thay văn bản bên trong mỗi thực thể bằng @DRUG\$ nhưng vẫn giữ marker; @DRUG\$ được tokenizer xử lý bình thường, không đăng ký thành special token & Giảm khả năng mô hình ghi nhớ tên thuốc cụ thể và hướng mô hình chú ý hơn đến quan hệ giữa hai thực thể \\
+Padding & Tokenize từng mẫu trong \_\_getitem\_\_ và pad cố định tới 300 token & Tokenize trước khi tạo dataset; collate pad động tới độ dài lớn nhất trong batch & Tránh tokenize lặp lại ở mỗi epoch và giảm padding không cần thiết khi batch có chuỗi ngắn \\
+Khoảng trắng quanh marker & Xoá khoảng trắng ở cả hai phía của marker & Chỉ xoá khoảng trắng bên trong ranh giới thực thể, giữ khoảng trắng bên ngoài & Tránh nối từ ở phần ngữ cảnh khi chuẩn hoá marker \\
+Chọn threshold & Tìm threshold từ nhãn test; kết quả test cũng được dùng để xếp hạng và chọn cấu hình thắng & Tìm threshold từ dev; sau khi chọn checkpoint và threshold mới đánh giá trên test & Tránh rò rỉ thông tin test vào bước chọn cấu hình và threshold \\
+Số epoch mặc định & 18 epoch, patience 6 & 10 epoch, patience 6 & Hạn chế về tài nguyên tính toán \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+Cách hoạt động của MarkerEmbeddingAdapter. Với mỗi marker, embedding đưa vào BERT là:
+
+\begin{quote}\centering
+\textbf{Embedding sử dụng} = embedding gốc (đóng băng) + delta (học được)
+\end{quote}
+
+Delta được khởi tạo bằng 0, nên đầu ra không thay đổi khi bắt đầu huấn luyện. Gradient chỉ cập nhật bốn delta riêng biệt; các embedding từ thông thường không được cập nhật. Bốn delta được thêm vào nhóm tham số BERT và dùng learning rate của BERT.
+
+Các thiết lập được giữ lại:
+
+\begin{itemize}
+
+\item PubMedBERT làm encoder nền.
+
+\item Projection kích thước 256, với GELU được thêm sau Linear.
+
+\item CNN kernel 3 và nhánh Mamba với d\_model = 256, $d_{\mathrm{state}}=16$, $d_{\mathrm{conv}}=4$, expand = 2.
+
+\item Trích xuất đặc trưng tại vị trí bắt đầu [E1] và [E2], sau đó ghép với biểu diễn CLS.
+
+\item Focal loss với gamma = 2 và trọng số lớp [1, 2,5, 2,5, 2,5, 3].
+
+\item Đóng băng embedding BERT và sáu tầng encoder đầu; ngoại lệ là bốn delta marker được bật gradient riêng.
+
+\end{itemize}
+
+Kết quả. Bảng 7.4 trình bày Macro-F1 năm lớp (độ đo chính của paper) và Macro-F1 bốn lớp của sáu configuration trên bản sửa.
+
+Bảng 7.4. Macro-F1 (\%) của sáu configuration trên tập test DDI-2013 (bản sửa).
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Configuration & Macro-F1 5 lớp & Macro-F1 4 lớp \\
+\midrule
+V3\_Base & 80,60 & 76,36 \\
+V3\_LowDrop & 80,88 & 76,74 \\
+V3\_Seed42 & 82,02 & 78,07 \\
+V3\_SlowLR & 80,22 & 75,91 \\
+V3\_Lucky & 81,81 & 77,79 \\
+V3\_HighDrop & 80,92 & 76,76 \\
+Trung bình ± độ lệch chuẩn & 81,08 ± 0,70 & 76,94 ± 0,83 \\
+Paper & 82,27 & 78,45† \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+† Giá trị 78,45 được tính từ Table 3 của paper, như đã nêu ở Bảng 7.2.
+
+Macro-F1 năm lớp của bản sửa nằm trong khoảng 80,22–82,02, trung bình 81,08. Configuration gần paper nhất là V3\_Seed42 (seed 42, dropout 0,3, learning rate 2e-5): Macro-F1 năm lớp đạt 82,02 so với 82,27 của paper (thấp hơn 0,25 điểm), và Macro-F1 bốn lớp đạt 78,07 so với 78,45 (thấp hơn 0,38 điểm). V3\_Lucky, cùng dropout 0,3 và learning rate 2e-5 nhưng dùng seed 888, đạt 81,81.
+
+So với mã gốc ở Bảng 7.2, trung bình Macro-F1 năm lớp tăng từ 79,99 lên 81,08 và trung bình Macro-F1 bốn lớp tăng từ 75,57 lên 76,94.
+
+Lưu ý khi so sánh kết quả:
+
+\begin{itemize}
+
+\item Điểm số giữa hai phiên bản không phải là phép so sánh kiến trúc thuần túy, vì entity blinding, padding, chuẩn hoá CNN, delta của marker và tiêu chí chọn checkpoint đều thay đổi.
+
+\item Bản sửa dùng threshold chọn trên dev, còn mã gốc dùng test để chọn threshold và cấu hình thắng. Kết quả test của mã gốc vì thế có thể cao hơn so với hiệu năng thực tế.
+
+\end{itemize}
+
+\subsection{GAD}
+
+\subsubsection{Bản original}
+
+Kết quả tái lập GAD của bản original được tính bằng 10-fold cross-validation, với 10 epoch, dropout 0,3 và learning rate $2\times10^{-5}$ (config được sử dụng thống nhất giữa published code và paper). Bảng dưới đây chỉ trình bày mean và sample standard deviation qua 10 fold.
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Chỉ số & Mean & Sample standard deviation & Paper gốc (mean $\pm$ SD) \\
+\midrule
+Dev F1 & 0,8411 & 0,0143 & -- \\
+Test precision & 0,7827 & 0,0294 & 0,7836 $\pm$ 0,0240 \\
+Test recall & 0,8594 & 0,0438 & 0,8961 $\pm$ 0,0320 \\
+Test F1-score & 0,8181 & 0,0179 & 0,8355 $\pm$ 0,0180 \\
+Dev-to-test F1 gap & $-0,0230$ & 0,0257 & -- \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+Số lượng mẫu GAD được báo cáo trong paper là 5.330 instances cho test se. Tổng số mẫu trong các test fold của phép 10-fold cross-validation đúng bằng 5.330, tương đương khoảng 533 mẫu ở mỗi fold, khớp với quy mô dữ liệu mà paper cung cấp. Đây là thực nghiệm cho ra kết quả gần với paper nhất trong ba bộ dataset mà nhóm đã chạy thực nghiệm. 
+
+Tuy nhiên, ngoài các vấn đề về kiến trúc đã nêu ở phần DDI, quy trình của bản original có leakage: sau mỗi epoch, code đánh giá trên \texttt{test\_loader}; nếu F1 cao hơn \texttt{best\_f1} thì cập nhật kết quả tốt nhất. Vì vậy, tập test tham gia vào việc chọn kết quả tốt nhất. Với bộ dữ liệu GAD, không có vấn đề về entity blinding.
+
+\subsubsection{Bản sửa GAD}
+
+Bản sửa GAD áp dụng các điều chỉnh kiến trúc tương tự như bản sửa DDI. Để tránh leakage ở bước chọn threshold, threshold được chọn trên tập dev thay vì tập test. Bảng dưới đây trình bày mean và sample standard deviation qua 10 fold; kết quả paper gốc được đặt cạnh để đối chiếu.
+
+\begin{xltabular}{\linewidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+Chỉ số & Mean & Sample standard deviation & Paper gốc (mean $\pm$ SD) \\
+\midrule
+Precision & 0,7805 & 0,0222 & 0,7836 $\pm$ 0,0240 \\
+Recall & 0,8908 & 0,0388 & 0,8961 $\pm$ 0,0320 \\
+F1-score & 0,8314 & 0,0189 & 0,8355 $\pm$ 0,0180 \\
+Precision-recall gap & 0,1103 & 0,0493 & -- \\
+\bottomrule
+\end{xltabular}
+\vspace{0.5em}
+
+\end{document}
