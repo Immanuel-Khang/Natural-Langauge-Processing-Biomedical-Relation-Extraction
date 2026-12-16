@@ -26,3 +26,5 @@ Command dùng để chạy:
     --data_dir {Data Directory} \
     --output_dir {Ouput Directory} \
    
+## Ablation: 
+Kết quả của hai file ablation "edit_DDI_remove_CNN", "edit_DDI_remove_Mamba" được lưu riền ở folder ablation_results. 
