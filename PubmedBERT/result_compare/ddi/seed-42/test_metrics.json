@@ -1,0 +1,10 @@
+{
+  "test_loss": 0.28378522396087646,
+  "test_precision": 0.8051546391752578,
+  "test_recall": 0.797752808988764,
+  "test_micro_f1": 0.8014366341713699,
+  "test_macro_f1": 0.7940475344040173,
+  "test_runtime": 28.8517,
+  "test_samples_per_second": 198.116,
+  "test_steps_per_second": 24.782
+}
