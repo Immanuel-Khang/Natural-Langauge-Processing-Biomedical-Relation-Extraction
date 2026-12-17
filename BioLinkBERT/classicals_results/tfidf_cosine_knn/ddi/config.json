@@ -1,0 +1,13 @@
+{
+  "dataset": "ddi",
+  "negative_label": "false",
+  "k": 1,
+  "ngram_range": [
+    1,
+    2
+  ],
+  "min_df": 2,
+  "sublinear_tf": true,
+  "voting": "cosine weighted",
+  "selection": "max dev micro-F1"
+}

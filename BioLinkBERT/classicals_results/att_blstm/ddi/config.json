@@ -1,0 +1,18 @@
+{
+  "dataset": "ddi",
+  "negative_label": "false",
+  "seed": 42,
+  "best_epoch": 41,
+  "epochs": 131,
+  "batch_size": 128,
+  "lr": 0.001,
+  "optimizer": "RMSprop",
+  "word_dim": 200,
+  "pos_dim": 10,
+  "position_dim": 10,
+  "hidden_per_direction": 230,
+  "max_length": 85,
+  "attention": "input",
+  "selection": "max dev micro-F1",
+  "gpu": "Tesla T4"
+}

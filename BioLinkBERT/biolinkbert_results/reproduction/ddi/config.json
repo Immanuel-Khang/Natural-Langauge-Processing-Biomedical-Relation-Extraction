@@ -1,0 +1,13 @@
+{
+  "dataset": "ddi",
+  "negative_label": "false",
+  "model_name": "michiyasunaga/BioLinkBERT-base",
+  "seed": 42,
+  "selection": "last epoch",
+  "epochs": 5,
+  "lr": 2e-05,
+  "max_length": 256,
+  "batch_size": 32,
+  "actual_micro_batch_size": 16,
+  "gradient_accumulation_steps": 2
+}

@@ -1,0 +1,13 @@
+C,class_weight,dev_micro_f1_pct
+0.01,None,0.0
+0.01,balanced,41.4
+0.03,None,12.42
+0.03,balanced,51.21
+0.1,None,43.67
+0.1,balanced,52.68
+0.3,None,53.79
+0.3,balanced,54.78
+1,None,55.67
+1,balanced,55.79
+3,None,54.39
+3,balanced,55.27

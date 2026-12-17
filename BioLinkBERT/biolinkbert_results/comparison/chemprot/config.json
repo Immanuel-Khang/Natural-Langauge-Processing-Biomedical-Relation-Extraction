@@ -1,0 +1,17 @@
+{
+  "dataset": "chemprot",
+  "negative_label": "0",
+  "model_name": "michiyasunaga/BioLinkBERT-base",
+  "lr": 3e-05,
+  "epochs": 10,
+  "max_length": 256,
+  "batch_size": 32,
+  "actual_micro_batch_size": 16,
+  "gradient_accumulation_steps": 2,
+  "warmup_ratio": 0.1,
+  "weight_decay": 0.01,
+  "seed": 42,
+  "best_epoch": 5.0,
+  "optimizer": "AdamW",
+  "selection": "max dev micro-F1"
+}

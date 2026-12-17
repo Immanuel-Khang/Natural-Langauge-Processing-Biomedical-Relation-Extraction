@@ -1,0 +1,13 @@
+{
+  "dataset": "chemprot",
+  "negative_label": "0",
+  "k": 15,
+  "ngram_range": [
+    1,
+    2
+  ],
+  "min_df": 2,
+  "sublinear_tf": true,
+  "voting": "cosine weighted",
+  "selection": "max dev micro-F1"
+}
