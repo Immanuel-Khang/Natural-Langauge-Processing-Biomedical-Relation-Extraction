@@ -1,7 +1,9 @@
-%%writefile dussm_fixed.py
 #!/usr/bin/env python
 """
 DuSSM-style relation classifier for DDI-2013 -- re-run with a fair protocol.
+
+Without --variant, keep the original edited DDI architecture. Explicit
+--variant plain/dussm selects the encoder comparison notebook's architecture.
 
 Changes relative to CNN_transformer-mamba.py:
   1. NO selection on the test set. Checkpoint and threshold are chosen on DEV.
@@ -31,6 +33,7 @@ Architecture and training settings:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -87,6 +90,7 @@ DROPOUT = 0.3
 PATIENCE = 6
 LR_BERT = 2e-5
 LR_HEAD = 1e-4
+LR_MARKERS = 1e-3
 WEIGHT_DECAY = 1e-2
 
 
@@ -378,17 +382,17 @@ class Permute(nn.Module):
 
 
 class RelModel(nn.Module):
-    # BERT encoder with the original CNN + Mamba relation head.
 
-    def __init__(self, model_path, vocab_size, dropout, marker_ids):
+    def __init__(self, model_path, vocab_size, dropout, marker_ids, variant=None):
         super().__init__()
+        self.variant = variant
 
-        if Mamba is None:
+        if variant != 'plain' and Mamba is None:
             raise ImportError(
                 "DuSSM requires mamba_ssm. Install it with: "
                 "pip install causal-conv1d mamba-ssm --no-build-isolation."
             )
-        if not torch.cuda.is_available():
+        if variant != 'plain' and not torch.cuda.is_available():
             raise RuntimeError('mamba_ssm kernels require a CUDA GPU.')
 
         self.bert = AutoModel.from_pretrained(model_path)
@@ -396,7 +400,18 @@ class RelModel(nn.Module):
         # Include all registered special tokens in the embedding matrix.
         self.bert.resize_token_embeddings(vocab_size)
         embeddings = self.bert.get_input_embeddings()
-        self.bert.set_input_embeddings(MarkerEmbeddingAdapter(embeddings, marker_ids))
+        if variant is None:
+            self.bert.set_input_embeddings(MarkerEmbeddingAdapter(embeddings, marker_ids))
+        else:
+            # The notebook learns four replacement vectors outside frozen BERT.
+            self.new_start = vocab_size - len(marker_ids)
+            if sorted(marker_ids) != list(range(self.new_start, vocab_size)):
+                raise ValueError('Expected the four markers at the end of the vocabulary.')
+            old = embeddings.weight.detach()[:self.new_start]
+            noise = torch.randn(len(marker_ids), old.size(1), device=old.device)
+            self.new_tok_emb = nn.Parameter(
+                (old.mean(0) + 0.1 * old.std(0) * noise).to(old.dtype)
+            )
 
         H = self.bert.config.hidden_size # Hidden size 
         P = 256 # projection
@@ -408,17 +423,18 @@ class RelModel(nn.Module):
             nn.GELU(),
         )
         
-        self.cnn_branch = nn.Sequential(
-            nn.Conv1d(P, P, kernel_size=3, padding=1),
-            Permute(0, 2, 1),  # [batch, channels, length] -> [batch, length, channels]
-            nn.LayerNorm(P),
-            nn.GELU(),
-            nn.Dropout(dropout),
-        )
-        
-        self.mamba = Mamba(d_model=P, d_state=16, d_conv=4, expand=2)
-        self.norm_mamba = nn.LayerNorm(P)
-        ent_dim = 2 * P # entity dimension
+        ent_dim = P
+        if variant != 'plain':
+            norm = [Permute(0, 2, 1), nn.LayerNorm(P)] if variant is None else [nn.BatchNorm1d(P)]
+            self.cnn_branch = nn.Sequential(
+                nn.Conv1d(P, P, kernel_size=3, padding=1),
+                *norm,
+                nn.GELU(),
+                nn.Dropout(dropout),
+            )
+            self.mamba = Mamba(d_model=P, d_state=16, d_conv=4, expand=2)
+            self.norm_mamba = nn.LayerNorm(P)
+            ent_dim = 2 * P
 
         self.classifier = nn.Sequential(
             nn.Linear(H + 2 * ent_dim, 512),
@@ -428,26 +444,43 @@ class RelModel(nn.Module):
             nn.Linear(512, len(LABEL_MAP)),
         )
 
+    def encode(self, input_ids, attention_mask):
+        if self.variant is None:
+            return self.bert(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+
+        emb = self.bert.get_input_embeddings()(input_ids)
+        idx = (input_ids - self.new_start).clamp(min=0)
+        emb = torch.where(
+            (input_ids >= self.new_start).unsqueeze(-1),
+            self.new_tok_emb[idx].to(emb.dtype),
+            emb,
+        )
+        return self.bert(inputs_embeds=emb, attention_mask=attention_mask).last_hidden_state
+
     def forward(self, input_ids, attention_mask, e1_pos, e2_pos):
-        h = self.bert(input_ids=input_ids,attention_mask=attention_mask).last_hidden_state
+        h = self.encode(input_ids, attention_mask)
 
         # Original BERT CLS representation.
         cls = h[:, 0]
 
         # Project the complete sequence.
         x = self.projector(h)
-        mask = attention_mask.unsqueeze(-1).to(dtype=x.dtype)
-        x = x * mask
-
-        # CNN branch with masking preserved
-        cnn_out = self.cnn_branch(x.transpose(1, 2)) * mask
-        
-        # Run Mamba in FP32 for numerical safety.
-        with torch.autocast(device_type='cuda', enabled=False):
-            mamba_out = self.norm_mamba(self.mamba(x.float().contiguous()))
-            mamba_out = mamba_out * mask.float()
-        
-        seq = torch.cat((cnn_out.float(), mamba_out), dim=2)
+        if self.variant == 'plain':
+            seq = x.float()
+        else:
+            # Only the original edited DDI model masks the projection and branches.
+            if self.variant is None:
+                mask = attention_mask.unsqueeze(-1).to(dtype=x.dtype)
+                x = x * mask
+            cnn_out = self.cnn_branch(x.transpose(1, 2))
+            if self.variant == 'dussm':
+                cnn_out = cnn_out.transpose(1, 2)
+            with torch.autocast(device_type='cuda', enabled=False):
+                mamba_out = self.norm_mamba(self.mamba(x.float().contiguous()))
+            if self.variant is None:
+                cnn_out = cnn_out * mask
+                mamba_out = mamba_out * mask.float()
+            seq = torch.cat((cnn_out.float(), mamba_out), dim=2)
         b = torch.arange(x.size(0), device=x.device)
 
         # Extract representations at the two entity start markers.
@@ -522,6 +555,21 @@ def compute_metrics(y_true, y_pred):
         'macro5_R': r5,
         'macro5_F1': f5,
     }
+
+
+def distance_report(dataset, y_true, y_pred):
+    """Notebook test micro-F1 by token distance between the opening markers."""
+    distances = np.array([abs(item['e1'] - item['e2']) for item in dataset.items])
+    report = {}
+    for lower, upper in ((0, 10), (10, 25), (25, 50), (50, np.inf)):
+        mask = (distances > lower) & (distances <= upper)
+        name = f'{lower + 1}-{upper}' if np.isfinite(upper) else f'>{lower}'
+        report[name] = {
+            'n': int(mask.sum()),
+            'n_pos': int((y_true[mask] != 0).sum()),
+            'micro_F1': compute_metrics(y_true[mask], y_pred[mask])['micro_F1'] if mask.any() else None,
+        }
+    return report
 
 
 def apply_threshold(probs, t):
@@ -611,10 +659,11 @@ def run_seed(seed, args, tok, loaders, dev, amp):
     set_seed(seed)
 
     marker_ids = [tok.convert_tokens_to_ids(marker) for marker in MARKERS]
-    model = RelModel(args.model_path, len(tok), args.dropout, marker_ids).to(dev)
+    model = RelModel(args.model_path, len(tok), args.dropout, marker_ids, args.variant).to(dev)
 
     freeze_lower(model)
-    model.bert.get_input_embeddings().delta.requires_grad_(True)
+    if args.variant is None:
+        model.bert.get_input_embeddings().delta.requires_grad_(True)
 
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
@@ -624,12 +673,14 @@ def run_seed(seed, args, tok, loaders, dev, amp):
 
     bert_p = [p for p in model.bert.parameters() if p.requires_grad]
 
-    head_p = [p for name, p in model.named_parameters() if not name.startswith('bert.') and p.requires_grad]
-
-    opt = torch.optim.AdamW(
-        [{'params': bert_p, 'lr': args.lr}, {'params': head_p, 'lr': LR_HEAD}],
-        weight_decay=WEIGHT_DECAY,
-    )
+    head_p = [
+        p for name, p in model.named_parameters()
+        if not name.startswith('bert.') and name != 'new_tok_emb' and p.requires_grad
+    ]
+    groups = [{'params': bert_p, 'lr': args.lr}, {'params': head_p, 'lr': LR_HEAD}]
+    if args.variant is not None:
+        groups.append({'params': [model.new_tok_emb], 'lr': LR_MARKERS, 'weight_decay': 0.0})
+    opt = torch.optim.AdamW(groups, weight_decay=WEIGHT_DECAY)
 
     total = len(train_loader) * args.epochs
 
@@ -723,7 +774,7 @@ def run_seed(seed, args, tok, loaders, dev, amp):
 
     res = {
         'seed': seed,
-        'variant': 'dussm',
+        'variant': args.variant or 'dussm',
         'threshold_from_dev': thr,
         'dev_micro_F1_argmax': best_f,
         'dev_micro_F1_thresholded': dev_thr_f,
@@ -733,7 +784,11 @@ def run_seed(seed, args, tok, loaders, dev, amp):
 
         'history': hist,
         'params_total': n_all,
+        'params_trainable': n_train,
     }
+
+    if args.variant is not None:
+        res['distance_report'] = distance_report(test_loader.dataset, test_y, test_probs.argmax(1))
 
     pred_thr = apply_threshold(test_probs, thr)
 
@@ -743,7 +798,10 @@ def run_seed(seed, args, tok, loaders, dev, amp):
         labels=[0, 1, 2, 3, 4],
     ).tolist()
 
-    res['report_thresholded'] = classification_report(test_y, pred_thr, target_names=CLASS_ORDER, digits=4, zero_division=0)
+    res['report_thresholded'] = classification_report(
+        test_y, pred_thr, labels=list(LABEL_MAP.values()), target_names=CLASS_ORDER,
+        digits=4, zero_division=0,
+    )
 
     for tag in ('test_argmax', 'test_thresholded'):
 
@@ -813,7 +871,16 @@ def summarize(results, key):
 # Main
 # ------------------------------------------------------------------
 
-def main():
+def data_fingerprint(data_dir):
+    """Identify the splits so runs on different DDI releases stay separate."""
+    digest = hashlib.sha256()
+    for split in ('train', 'dev', 'test'):
+        with open(os.path.join(data_dir, split + '.tsv'), 'rb') as stream:
+            digest.update(stream.read().replace(b'\r\n', b'\n'))
+    return digest.hexdigest()
+
+
+def main(argv=None):
 
     ap = argparse.ArgumentParser()
 
@@ -826,9 +893,12 @@ def main():
     ap.add_argument('--max_len', type=int, default=300)
     ap.add_argument('--dropout', type=float, default=DROPOUT)
     ap.add_argument('--lr', type=float, default=LR_BERT, help='BERT learning rate')
-    ap.add_argument('--tag', default='dussm', help='Run name used for output files')
+    ap.add_argument('--variant', choices=('plain', 'dussm'),
+                    help='Use the 2x2 notebook architecture and trainable marker vectors.')
+    ap.add_argument('--tag', help='Run name used for output files')
 
-    args, _ = ap.parse_known_args()
+    args = ap.parse_args(argv)
+    args.tag = args.tag or (f'encoder_{args.variant}' if args.variant else 'dussm')
 
     os.makedirs(args.out_dir, exist_ok=True)
 
@@ -836,7 +906,7 @@ def main():
 
     amp = dev.type == 'cuda'
 
-    print(f'device={dev} amp={amp} architecture=CNN+Mamba seed={args.seed}')
+    print(f'device={dev} amp={amp} architecture={args.variant or "original edit_DDI"} seed={args.seed}')
 
     # ------------------------- tokenizer
 
@@ -860,6 +930,7 @@ def main():
     def read_tsv(name):
         return pd.read_csv(os.path.join(args.data_dir, name), sep='\t')
 
+    fingerprint = data_fingerprint(args.data_dir)
     tr = read_tsv('train.tsv')
     dv = read_tsv('dev.tsv')
     te = read_tsv('test.tsv')
@@ -898,8 +969,10 @@ def main():
     # ------------------------- summary
 
     summary = {
-        'variant': 'dussm',
+        'variant': args.variant or 'dussm',
         'args': vars(args),
+        'data_sha256': fingerprint,
+        'split_sizes': {'train': len(tr), 'dev': len(dv), 'test': len(te)},
         'leakage': leak,
 
         'test_thresholded_mean_std': summarize(results, 'test_thresholded'),
@@ -912,8 +985,10 @@ def main():
 
     summary_path = os.path.join(args.out_dir, f'summary_{output_tag}.json')
 
-    with open(summary_path, 'w') as f:
+    # A completed summary is also the grid's signal to skip this seed.
+    with open(summary_path + '.tmp', 'w', encoding='utf-8') as f:
         json.dump(summary, f, indent=2, default=float)
+    os.replace(summary_path + '.tmp', summary_path)
 
     for key, label in (('test_argmax_mean_std','ARGMAX (primary)'), ('test_thresholded_mean_std', 'threshold chosen on DEV')):
         print(
