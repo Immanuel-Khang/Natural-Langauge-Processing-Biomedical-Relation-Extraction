@@ -7,7 +7,8 @@ Dataset được sử dụng là dataset mà paper đã cung cấp và dataset r
 ## DDI-2013 (edit_DDI.py): 
 Configurations: Giữ nguyên 6 configs mặc định của public code (xem trong edit_DDI), chỉ chỉnh sửa số epoch từ 18 thành 10 để phù hợp với hạn chế của Kaggle. 
 
-Lưu ý: trước khi chạy cần download Mamba và CNN trước 
+Lưu ý: trước khi chạy cần download Mamba và CNN trước
+ 
 Command: !pip install causal-conv1d mamba-ssm --no-build-isolation
 
 Ví dụ command để chạy trên Kaggle (cũng chính là command mà nhóm đã dùng để chạy): python "$SCRIPT" --data_dir "$DATA_DIR" --out_dir "$OUT_DIR" --tag "version_name"    --seed 42  --dropout 0.3  --lr 2e-5. 
@@ -82,7 +83,7 @@ phân loại. Chỉ tổng hợp riêng các JSON cũ của notebook vì chúng 
 
 Chạy kiểm thử trên CPU với `python -m pytest -q DuSSM/edit_code/test_ddi_encoder_2x2.py`.
 
-## ChemProt: 
+## ChemProt(edit_ChemProt.py): 
 Configuration: Sử dụng seed 42, learning rate 2e-5, dropout 0.3. Đây là những tham số default trong bản public và khớp với paper. 
 
 ## GAD (edit_GAD.py): 
