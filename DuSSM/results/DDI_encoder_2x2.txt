@@ -1,0 +1,44 @@
+DDI-2013 | Encoder × đầu phân loại | Seed 41, 42, 43
+
+mean ± std:
+                  micro_P       micro_R       micro_F1       macro4_F1       macro5_F1
+                     mean   std    mean   std     mean   std      mean   std      mean   std
+encoder     head
+BioLinkBERT dussm   80.59  0.50   80.92  0.83    80.76  0.62     76.11  0.14     80.41  0.13
+            plain   82.52  0.50   81.74  2.09    82.12  1.21     77.56  1.86     81.62  1.52
+PubMedBERT  dussm   83.11  1.99   82.65  0.89    82.87  1.07     78.56  1.22     82.44  1.01
+            plain   81.17  2.89   81.64  1.67    81.40  2.28     77.32  1.64     81.38  1.43
+
+Lưới 2×2 (micro_F1, mean):
+head         dussm  plain
+encoder
+BioLinkBERT  80.76  82.12
+PubMedBERT   82.87  81.40
+
+Lưới 2×2 (macro5_F1, mean):
+head         dussm  plain
+encoder
+BioLinkBERT  80.41  81.62
+PubMedBERT   82.44  81.38
+
+================ THRESHOLDED ================
+mean ± std:
+                  micro_P       micro_R       micro_F1       macro4_F1       macro5_F1
+                     mean   std    mean   std     mean   std      mean   std      mean   std
+encoder     head
+BioLinkBERT dussm   83.05  0.58   77.80  0.87    80.34  0.27     75.68  0.21     80.06  0.17
+            plain   84.10  0.69   79.94  3.68    81.93  1.64     77.62  2.18     81.67  1.79
+PubMedBERT  dussm   83.27  2.62   81.33  2.62    82.25  1.54     77.94  1.45     81.92  1.21
+            plain   83.13  1.59   79.02  2.18    81.03  1.89     76.90  1.53     81.05  1.33
+
+Lưới 2×2 (micro_F1, mean):
+head         dussm  plain
+encoder
+BioLinkBERT  80.34  81.93
+PubMedBERT   82.25  81.03
+
+Lưới 2×2 (macro5_F1, mean):
+head         dussm  plain
+encoder
+BioLinkBERT  80.06  81.67
+PubMedBERT   81.92  81.05
