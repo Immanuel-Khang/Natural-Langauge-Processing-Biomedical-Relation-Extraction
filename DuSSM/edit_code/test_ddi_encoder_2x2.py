@@ -1,4 +1,4 @@
-"""Offline checks for the DDI grid. No pretrained weights or GPU required."""
+# Checks for the DDI encoder experiment.
 
 import json
 import zipfile

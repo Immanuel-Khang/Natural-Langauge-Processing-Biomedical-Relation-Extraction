@@ -1,47 +1,6 @@
 %%writefile dussm_fixed_chemprot.py
 #!/usr/bin/env python
-"""
-DuSSM for ChemProt
-
-ChemProt:
-  * --dataset {ddi,chemprot} selects the label set, positive classes and
-    focal-loss class weights. Everything else (architecture, optimiser,
-    dev-only selection, marker checks, leakage report) is unchanged.
-  * ChemProt TSVs from prepare_chemprot.py are already blinded
-    ([E1]@GENE$[/E1], [E2]@CHEMICAL$[/E2], @OTHER$), so @DRUG$ blinding is
-    off by default for chemprot (--blind / --no_blind to override).
-  * Macro-all F1 and the confusion matrix use every class of the dataset
-    (the "macro5" key is kept as the name for "all classes incl. negative").
-  * ChemProt standard metric = micro P/R/F1 over CPR:3,4,5,6,9 (micro_* keys).
-
-Original v2 notes:
-
-Changes relative to original code:
-  1. NO selection on the test set. Checkpoint and threshold are chosen on DEV.
-     The test set is evaluated once per seed.
-  2. NO silent Mamba fallback. If mamba_ssm is missing, the run stops with an error.
-  3. Reports positive-class micro P/R/F1, positive-class Macro-4 F1,
-     and paper-style Macro-5 F1.
-  4. Uses one configurable random seed.
-  5. Keeps the original CNN + Mamba architecture.
-  6. Validates all entity markers and preserves them during truncation.
-  7. Optional fp16, dynamic padding, and leakage report.
-
-Preprocessing and output:
-  * Projection: Linear + GELU, following paper Eq. 2.
-  * Entity blinding replaces entity surface text with @DRUG$ while preserving
-    the entity markers. @DRUG$ is tokenized normally, not registered as special.
-  * --tag distinguishes output files between runs.
-
-Architecture and training settings:
-  * Projection dimension: 256
-  * CNN kernel size: 3
-  * Mamba: d_model=256, d_state=16, d_conv=4, expand=2
-  * Fusion: CNN/Mamba representations at entity start markers + original CLS
-  * Focal loss gamma=2, class weights [1, 2.5, 2.5, 2.5, 3]
-  * BERT layers 0-5 and embeddings frozen
-  * AdamW, weight decay 0.01, 10% warmup
-"""
+# DuSSM relation classification for DDI and ChemProt.
 
 import argparse
 import json
@@ -75,9 +34,7 @@ try:
 except ImportError:
     Mamba = None
 
-# ------------------------------------------------------------------
 # Constants
-# ------------------------------------------------------------------
 
 DATASETS = {
     'ddi': {
@@ -125,17 +82,10 @@ LR_BERT = 2e-5
 LR_HEAD = 1e-4
 WEIGHT_DECAY = 1e-2
 
-# ------------------------------------------------------------------
 # Text preprocessing
-# ------------------------------------------------------------------
 
 def clean_tag_spaces(text):
-    """
-    Remove whitespace immediately inside entity boundaries.
-
-    Preserve whitespace outside the markers so surrounding words
-    do not accidentally become concatenated.
-    """
+    # Remove spaces next to entity markers without joining nearby words.
     text = re.sub(r'(\[E\d+\])\s+', r'\1', text)
     text = re.sub(r'\s+(\[/E\d+\])', r'\1', text)
     return text
@@ -143,11 +93,7 @@ def clean_tag_spaces(text):
 _MARKER_SPLIT = re.compile(r'(\[/?E[12]\])')
 
 def blind_entities(text):
-    """Blind entity surface text while preserving all four entity markers.
-
-    Supports nested and crossing/overlapping E1/E2 spans. Text is assigned
-    to the innermost currently open entity; each entity receives one token.
-    """
+    # Replace entity text while keeping the markers in place.
     parts = _MARKER_SPLIT.split(text)
     expected = ['[/E1]', '[/E2]', '[E1]', '[E2]']
     if sorted(parts[1::2]) != expected:
@@ -189,7 +135,7 @@ def blind_entities(text):
     return ''.join(out)
 
 def strip_tags(text):
-    """Normalize text for sentence-overlap checks."""
+    # Normalize text before checking for overlap between splits.
     return re.sub(
         r'\s+',
         ' ',
@@ -197,14 +143,7 @@ def strip_tags(text):
     ).strip().lower()
 
 def crop_window(body_len, marker_positions, win):
-    """
-    Calculate a window that retains all entity markers.
-
-    marker_positions are positions in the sequence without CLS/SEP.
-
-    If all four markers cannot fit inside the window, raise an error
-    instead of silently assigning incorrect entity positions.
-    """
+    # Pick a truncation window that keeps all entity markers.
     if body_len <= win:
         return 0
 
@@ -231,15 +170,10 @@ def crop_window(body_len, marker_positions, win):
 
     return min(max(desired_start, min_start), max_start)
 
-# ------------------------------------------------------------------
 # Dataset
-# ------------------------------------------------------------------
 
 class DDIDataset(Dataset):
-    """
-    Tokenizes the dataset once and stores unpadded token IDs.
-    Dynamic padding is performed by the collate function.
-    """
+    # Tokenize once and leave padding to the collate function.
 
     def __init__(self, df, tokenizer, max_len, name='', blind=True):
 
@@ -365,9 +299,7 @@ def make_collate(pad_id):
 
     return collate
 
-# ------------------------------------------------------------------
 # Leakage report
-# ------------------------------------------------------------------
 
 def leakage_report(tr, dv, te):
 
@@ -400,12 +332,10 @@ def leakage_report(tr, dv, te):
 
     return out
 
-# ------------------------------------------------------------------
 # Model
-# ------------------------------------------------------------------
 
 class MarkerEmbeddingAdapter(nn.Module):
-    """Learn small embedding adjustments for only the entity marker tokens."""
+    # Learn a small embedding adjustment for each entity marker.
 
     def __init__(self, embedding, marker_ids):
         super().__init__()
@@ -421,7 +351,7 @@ class MarkerEmbeddingAdapter(nn.Module):
         return base + matches @ self.delta.to(base.dtype)
 
 class RelModel(nn.Module):
-    """BERT encoder with the original CNN + Mamba relation head."""
+    # BERT encoder with a CNN and Mamba relation head.
 
     def __init__(self, model_path, vocab_size, dropout, marker_ids):
         super().__init__()
@@ -497,9 +427,7 @@ class RelModel(nn.Module):
 
         return self.classifier(feats)
 
-# ------------------------------------------------------------------
 # Loss
-# ------------------------------------------------------------------
 
 class FocalLoss(nn.Module):
 
@@ -520,9 +448,7 @@ class FocalLoss(nn.Module):
 
         return loss.mean()
 
-# ------------------------------------------------------------------
 # Freezing BERT layers
-# ------------------------------------------------------------------
 
 def freeze_lower(model, n_frozen=6):
 
@@ -536,9 +462,7 @@ def freeze_lower(model, n_frozen=6):
             if layer_id < n_frozen:
                 param.requires_grad = False
 
-# ------------------------------------------------------------------
 # Metrics and threshold selection
-# ------------------------------------------------------------------
 
 def compute_metrics(y_true, y_pred):
 
@@ -563,10 +487,7 @@ def compute_metrics(y_true, y_pred):
     }
 
 def apply_threshold(probs, t):
-    """
-    Predict DDI-false if P(False) > threshold.
-    Otherwise predict the most probable positive DDI class.
-    """
+    # Predict the negative class above the threshold; otherwise use the best positive class.
     return np.where(probs[:, 0] > t, 0, np.argmax(probs[:, 1:], axis=1) + 1)
 
 def tune_threshold(probs, y):
@@ -586,9 +507,7 @@ def tune_threshold(probs, y):
 
     return best_t, best_f
 
-# ------------------------------------------------------------------
 # Training utilities
-# ------------------------------------------------------------------
 
 def set_seed(seed):
 
@@ -634,9 +553,7 @@ def make_scaler(amp):
     except Exception:
         return torch.cuda.amp.GradScaler(enabled=amp)
 
-# ------------------------------------------------------------------
 # One seed
-# ------------------------------------------------------------------
 
 def run_seed(seed, args, tok, loaders, dev, amp):
 
@@ -759,14 +676,13 @@ def run_seed(seed, args, tok, loaders, dev, amp):
 
     model.load_state_dict(best_state)
 
-    # ------------------------- threshold selection on DEV
+    # Choose the threshold using the dev set.
 
     dev_probs, dev_y = predict_probs(model, dev_loader, dev, amp)
 
     thr, dev_thr_f = tune_threshold(dev_probs, dev_y)
 
-    # final TEST evaluation
-    # Test is evaluated once after checkpoint and threshold selection.
+    # Evaluate the test set after selecting the checkpoint and threshold.
     test_probs, test_y = predict_probs(model, test_loader, dev, amp)
 
     res = {
@@ -828,9 +744,7 @@ def run_seed(seed, args, tok, loaders, dev, amp):
 
     return res
 
-# ------------------------------------------------------------------
 # Results summary
-# ------------------------------------------------------------------
 
 def summarize(results, key):
 
@@ -855,9 +769,7 @@ def summarize(results, key):
 
     return out
 
-# ------------------------------------------------------------------
 # Main
-# ------------------------------------------------------------------
 
 def main():
 
@@ -896,7 +808,7 @@ def main():
 
     print(f'device={dev} amp={amp} architecture=CNN+Mamba seed={args.seed}')
 
-    # ------------------------- tokenizer
+    # Set up the tokenizer.
 
     tok = AutoTokenizer.from_pretrained(args.model_path)
     tok.add_special_tokens({'additional_special_tokens': MARKERS})
@@ -915,7 +827,7 @@ def main():
 
     print('Special token IDs:', {s: tok.convert_tokens_to_ids(s) for s in MARKERS})
 
-    # ------------------------- data
+    # Load the data splits.
 
     def read_tsv(name):
         return pd.read_csv(os.path.join(args.data_dir, name), sep='\t')
@@ -944,7 +856,7 @@ def main():
         raise ValueError(f'labels not in {args.dataset} label set: {unknown}')
     leak = leakage_report(tr, dv, te)
 
-    # ------------------------- DataLoaders
+    # Build the data loaders.
     coll = make_collate(tok.pad_token_id)
 
     def make_loader(df, name, shuffle):
@@ -966,11 +878,11 @@ def main():
         make_loader(te, 'test', False),
     )
 
-    # ------------------------- runs
+    # Train and evaluate the model.
 
     results = [run_seed(args.seed, args, tok, loaders, dev, amp)]
 
-    # ------------------------- summary
+    # Save and print the results.
 
     summary = {
         'variant': 'dussm',

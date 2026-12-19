@@ -1,4 +1,4 @@
-"""Run and summarize the DDI encoder × classification head experiment."""
+# Run and summarize the DDI encoder and classifier experiment.
 
 import argparse
 import json
@@ -21,7 +21,7 @@ METRICS = ['micro_P', 'micro_R', 'micro_F1', 'macro4_F1', 'macro5_F1']
 
 
 def merge_discontinuous(text):
-    """Keep the first opening and last closing marker of each split entity."""
+    # Keep the first opening and last closing marker of each split entity.
     for entity in ('E1', 'E2'):
         start, end = f'[{entity}]', f'[/{entity}]'
         if text.count(start) == text.count(end) > 1:
@@ -87,7 +87,7 @@ def load_run(path, encoder, head, seed):
 
 
 def existing_runs(directories):
-    """Prefer the current output over earlier exports for the same run."""
+    # Prefer the current output over earlier exports for the same run.
     for encoder, head, seed in product(ENCODERS, HEADS, SEEDS):
         filename = f'summary_{tag(encoder, head, seed)}.json'
         for directory in directories:

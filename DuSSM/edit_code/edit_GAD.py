@@ -1,7 +1,5 @@
 %%writefile gad_fixed.py
-# ==============================================================================
 # 0. Safety patch and dependency loading
-# ==============================================================================
 import transformers.utils.import_utils
 import transformers.modeling_utils
 def safe_bypass(*args, **kwargs): return None
@@ -21,18 +19,16 @@ try:
 except ImportError:
     Mamba = None
 
-# ==============================================================================
 # 1. Global configuration (command-line arguments / Kaggle paths)
-# ==============================================================================
 def parse_args():
     parser = argparse.ArgumentParser(description="DuSSM (parallel CNN + Mamba) 10-fold benchmarking, dev-set model selection")
-    # ---- paths ----
+    # paths
     parser.add_argument("--model_path", type=str, default="microsoft/BiomedNLP-BiomedBERT-base-uncased-abstract-fulltext",
                         help="Pretrained PubMedBERT: Kaggle dataset path (offline) or HF hub id (needs Internet on)")
     parser.add_argument("--data_dir", type=str, default="/kaggle/input/datasets/tsinghuauni2006/gad-dataset/GAD",
                         help="Dir containing fold folders 1..N, each with train.tsv / test.tsv (and optionally dev.tsv)")
     parser.add_argument("--output_dir", type=str, default="/kaggle/working/benchmarking_results")
-    # ---- training (paper: Implementation details) ----
+    # training (paper: Implementation details)
     parser.add_argument("--max_len", type=int, default=300, help="Paper fixes 300 tokens for all experiments")
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--lr_bert", type=float, default=2e-5, help="LR for fine-tuned upper encoder layers")
@@ -41,13 +37,13 @@ def parse_args():
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--num_folds", type=int, default=10)
     parser.add_argument("--seed", type=int, default=777)
-    # ---- architecture ----
+    # architecture
     parser.add_argument("--dropout", type=float, default=0.3)
-    # ---- focal loss (Eq. 8) ----
+    # focal loss (Eq. 8)
     parser.add_argument("--focal_gamma", type=float, default=2.0)
     parser.add_argument("--focal_alpha", type=str, default="1.0,1.0",
                         help="Per-class alpha, comma separated (paper does not give one for GAD -> uniform)")
-    # ---- leakage-free model selection ----
+    # leakage-free model selection
     parser.add_argument("--dev_ratio", type=float, default=0.1,
                         help="Fraction of train.tsv held out as dev set when a fold has no dev.tsv")
     # parse_known_args: also safe when run inside a notebook cell
@@ -85,11 +81,9 @@ def set_seed(seed=777):
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
 
-# ==============================================================================
 # 2. Data and dataset (adapted for GAD/EU-ADR)
-# ==============================================================================
 def load_bionlp_data(fold_idx, file_name):
-    """Load TSV files containing @gene$ and @disease$ placeholders."""
+    # Load TSV files containing @gene$ and @disease$ placeholders.
     path = os.path.join(CONFIG["data_dir"], str(fold_idx), file_name)
     if not os.path.exists(path): return pd.DataFrame()
     
@@ -106,8 +100,7 @@ def load_bionlp_data(fold_idx, file_name):
     return pd.DataFrame(processed)
 
 def load_fold(fold_idx):
-    """Return (train, dev, test). The dev set is used for ALL model selection; test is touched once.
-    Uses dev.tsv if the fold has one, otherwise carves a stratified dev split out of train.tsv."""
+    # Load train, dev, and test splits for one fold.
     df_train = load_bionlp_data(fold_idx, 'train.tsv')
     df_dev = load_bionlp_data(fold_idx, 'dev.tsv')
     df_test = load_bionlp_data(fold_idx, 'test.tsv')
@@ -171,11 +164,9 @@ def make_collate(pad_id):
     return collate
 
 
-# ==============================================================================
 # 3. DuSSM model architecture (parallel CNN + Mamba, following the paper's Eqs. 1-8)
-# ==============================================================================
 class FocalLoss(nn.Module):
-    """Eq. 8:  L = -alpha_t * (1 - p_t)^gamma * log(p_t)"""
+    # Eq. 8:  L = -alpha_t * (1 - p_t)^gamma * log(p_t).
     def __init__(self, alpha=None, gamma=2.0):
         super().__init__()
         self.gamma = gamma
@@ -190,7 +181,7 @@ class FocalLoss(nn.Module):
         return loss.mean()
 
 class MarkerEmbeddingAdapter(nn.Module):
-    """Learn embedding adjustments only for the entity marker tokens."""
+    # Learn embedding adjustments only for the entity marker tokens.
     def __init__(self, embedding, marker_ids):
         super().__init__()
         self.embedding = embedding
@@ -206,7 +197,7 @@ class MarkerEmbeddingAdapter(nn.Module):
 
 
 class Permute(nn.Module):
-    """Permute tensor dimensions inside an nn.Sequential block."""
+    # Permute tensor dimensions inside an nn.Sequential block.
     def __init__(self, *dims):
         super().__init__()
         self.dims = dims
@@ -294,9 +285,7 @@ def freeze_lower(model, n_frozen=6):
             if layer_id < n_frozen:
                 param.requires_grad = False
 
-# ==============================================================================
 # 4. Main program: 10-fold experiment (select on dev, evaluate test once) and BIB efficiency report
-# ==============================================================================
 def to_dev(batch):
     d = CONFIG["device"]
     return batch['ids'].to(d), batch['mask'].to(d), batch['e1'].to(d), batch['e2'].to(d)
@@ -411,9 +400,7 @@ def run_experiment():
     if not fold_summaries:
         print("❌ No folds completed successfully. Check --data_dir."); return
 
-    # ==============================================================================
     # 5. Generate a report file for comparison.
-    # ==============================================================================
     dataset_name = os.path.basename(CONFIG["data_dir"].rstrip('/'))
     avg_f1 = np.mean([m['F1'] for m in fold_summaries])
     avg_mem = np.mean([m['Mem'] for m in fold_summaries])
